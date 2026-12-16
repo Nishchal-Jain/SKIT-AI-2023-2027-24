@@ -152,9 +152,10 @@ smart-sustainable-transport/
 │   │   │   └── shap_explainer.py        # TreeSHAP feature attribution explainer
 │   │   ├── services/
 │   │   │   ├── emission_calculator.py   # ARAI speed-dependent emission formulas
+│   │   │   ├── recommendation_engine.py # MCDA time/cost/CO2 optimizer & Pareto logic
 │   │   │   ├── weather_service.py       # OpenWeather API integration
-│   │   │   ├── gtfs_parser.py           # GTFS data loader and shape extraction
-│   │   │   └── routing_service.py       # OSRM distance matrix & spatial snapping
+│   │   │   ├── gtfs_parser.py           # GTFS data loader and cKDTree snapping
+│   │   │   └── routing_service.py       # OSRM distance matrix & door-to-door legs
 │   │   └── main.py                      # FastAPI app entry point & CORS configuration
 │   ├── data/
 │   │   ├── raw/
@@ -411,6 +412,8 @@ def generate_shap_explanation(model, feature_matrix):
 * **`GET /api/v1/arai-profiles`** & **`POST /api/v1/vehicle-profile-emissions`**: Evaluates granular BS-VI car classes (`petrol_small`, `petrol_sedan_suv`, `diesel_car`, `cng_car`, `hybrid_car`), EV classes (`ev_two_wheeler`, `ev_hatchback`, `ev_sedan_suv`), BMTC buses (`bmtc_non_ac`, `bmtc_volvo_ac`, `bmtc_ebus`), and `bmrcl_metro` across regional grid carbon intensities (`india_cea_national`, `karnataka_grid`, `rooftop_solar`).
 * **`GET /api/v1/transit-stops/nearest`**: Resolves nearest Namma Metro & BMTC stops using `cKDTree` spatial snapping (`<2ms`).
 * **`POST /api/v1/door-to-door-emissions`**: Calculates end-to-end first-mile + trunk + last-mile ARAI emissions using GTFS coordinates.
+* **`GET /api/v1/prophet-metrics`** & **`POST /api/v1/forecast-traffic`**: Returns Facebook Prophet 2-hour traffic congestion forecasts (`g(t) + s(t) + h(t) + w(t)`), arterial speed projections, and optimal departure window.
+* **`POST /api/v1/recommend-optimal-mode`**: Multi-Criteria Decision Analysis (MCDA) optimizer balancing travel time, INR cost, and CO2 emissions across user preference presets (`balanced`, `eco_first`, `time_first`, `budget_first`, `custom`) with Pareto frontier flags.
 
 ---
 

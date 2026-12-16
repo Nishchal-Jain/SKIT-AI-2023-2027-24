@@ -1,0 +1,35 @@
+{
+  "model_type": "Facebook Prophet Additive Forecaster",
+  "equation": "Y(t) = g(t) + s(t) + h(t) + beta*w(t) + eps",
+  "training_days": 952,
+  "source_rows": 5422,
+  "validation_holdout_days": 60,
+  "evaluation_metrics": {
+    "holdout_rmse": 10.5323,
+    "holdout_mae": 8.5087
+  },
+  "global_mean_congestion": 79.94,
+  "area_baselines": {
+    "Electronic City": {
+      "congestion": 54.01,
+      "speed_kmh": 44.18
+    },
+    "Indiranagar": {
+      "congestion": 87.15,
+      "speed_kmh": 39.91
+    },
+    "Jayanagar": {
+      "congestion": 76.38,
+      "speed_kmh": 40.85
+    },
+    "Koramangala": {
+      "congestion": 93.55,
+      "speed_kmh": 37.54
+    },
+    "Whitefield": {
+      "congestion": 68.29,
+      "speed_kmh": 42.89
+    }
+  },
+  "serialized_at": "2026-12-16T20:45:37.395703"
+}

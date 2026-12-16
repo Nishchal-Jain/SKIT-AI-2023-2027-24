@@ -23,8 +23,13 @@ from app.models.xgboost_predictor import (
     predict_travel_time,
     predict_weather_adjusted_travel_time
 )
+from app.models.prophet_forecaster import (
+    forecast_traffic_2h,
+    get_prophet_model_metrics
+)
 from app.models.model_tuner import get_serialized_model_metrics
 from app.models.model_benchmark import get_benchmark_results
+from app.services.recommendation_engine import recommend_optimal_transit_mode
 
 router = APIRouter()
 
@@ -518,6 +523,121 @@ async def calculate_door_to_door_emissions(request: DoorToDoorEmissionRequest):
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Door-to-door emission calculation error: {str(e)}")
+
+
+class TrafficForecastRequest(BaseModel):
+    latitude: float = Field(..., ge=-90.0, le=90.0, description="Corridor latitude")
+    longitude: float = Field(..., ge=-180.0, le=180.0, description="Corridor longitude")
+    start_time: Optional[str] = Field(None, description="ISO forecast origin timestamp")
+    rainfall_mm: Optional[float] = Field(None, ge=0.0, le=200.0, description="Rainfall in mm/hr; defaults to live weather")
+    steps: Optional[int] = Field(8, ge=2, le=16, description="Number of forecast intervals (8 x 15m = ~2h)")
+    step_minutes: Optional[int] = Field(15, ge=5, le=60, description="Forecast granularity in minutes")
+
+
+@router.get("/prophet-metrics")
+async def get_prophet_metrics():
+    """
+    Returns validation metrics and corridor baselines for the serialized
+    Facebook Prophet 2-hour forecasting model (Form 2: 26-11-2026 to 15-12-2026).
+    """
+    try:
+        return {"status": "success", **get_prophet_model_metrics()}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error loading Prophet metrics: {str(e)}")
+
+
+@router.post("/forecast-traffic")
+async def forecast_traffic_horizon(request: TrafficForecastRequest):
+    """
+    Deploys Facebook Prophet additive model to forecast 2-hour traffic congestion trends,
+    arterial speeds, and optimal departure window incorporating weather regression.
+    Fulfills Form 2 Milestone (26-11-2026 to 15-12-2026).
+    """
+    try:
+        if request.start_time:
+            try:
+                start_dt = datetime.fromisoformat(request.start_time.replace("Z", "+00:00")).replace(tzinfo=None)
+            except Exception:
+                start_dt = datetime.now()
+        else:
+            start_dt = datetime.now()
+
+        if request.rainfall_mm is not None:
+            rain = request.rainfall_mm
+        else:
+            weather_data = fetch_live_weather(request.latitude, request.longitude)
+            rain = float(weather_data.get("rainfall_mm", 0.0))
+
+        forecast = forecast_traffic_2h(
+            lat=request.latitude,
+            lon=request.longitude,
+            start_time=start_dt,
+            rainfall_mm=rain,
+            steps=request.steps or 8,
+            step_minutes=request.step_minutes or 15,
+        )
+        return {"status": "success", **forecast}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Prophet forecasting error: {str(e)}")
+
+
+class OptimalModeRequest(BaseModel):
+    origin: Coordinate
+    destination: Coordinate
+    departure_time: Optional[str] = Field(None, description="ISO departure timestamp")
+    rainfall_mm: Optional[float] = Field(None, ge=0.0, le=200.0)
+    temperature_c: Optional[float] = Field(None, ge=-10.0, le=55.0)
+    preference: Optional[str] = Field(
+        "balanced",
+        description="Optimization profile: balanced, eco_first, time_first, budget_first, or custom"
+    )
+    custom_weights: Optional[Dict[str, float]] = Field(
+        None,
+        description="Optional custom MCDA weights when preference='custom', keys: co2, time, cost"
+    )
+
+
+@router.post("/recommend-optimal-mode")
+async def recommend_optimal_mode(request: OptimalModeRequest):
+    """
+    Multi-Criteria Decision Analysis (MCDA) engine recommending the optimal mode
+    across travel time, monetary cost, and CO2 emissions with Pareto frontier analysis
+    and Prophet 2-hour departure window guidance (Form 2: 16-12-2026 to 02-01-2027).
+    """
+    try:
+        if request.departure_time:
+            try:
+                dep_dt = datetime.fromisoformat(request.departure_time.replace("Z", "+00:00")).replace(tzinfo=None)
+            except Exception:
+                dep_dt = datetime.now()
+        else:
+            dep_dt = datetime.now()
+
+        if request.rainfall_mm is not None and request.temperature_c is not None:
+            rain = request.rainfall_mm
+            temp = request.temperature_c
+        else:
+            weather = fetch_live_weather(request.origin.lat, request.origin.lng)
+            rain = request.rainfall_mm if request.rainfall_mm is not None else float(weather.get("rainfall_mm", 0.0))
+            temp = request.temperature_c if request.temperature_c is not None else float(weather.get("temperature_c", 26.0))
+
+        result = recommend_optimal_transit_mode(
+            origin_lat=request.origin.lat,
+            origin_lon=request.origin.lng,
+            dest_lat=request.destination.lat,
+            dest_lon=request.destination.lng,
+            departure_time=dep_dt,
+            rainfall_mm=rain,
+            temperature_c=temp,
+            preference=request.preference or "balanced",
+            custom_weights=request.custom_weights,
+        )
+        return {"status": "success", **result}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Recommendation engine error: {str(e)}")
+
 
 
 

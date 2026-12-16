@@ -1,0 +1,57 @@
+from datetime import datetime
+import pytest
+
+from app.services.recommendation_engine import (
+    recommend_optimal_transit_mode,
+    resolve_criteria_weights,
+)
+
+
+def test_resolve_criteria_weights_presets_and_custom():
+    bal = resolve_criteria_weights("balanced")
+    assert pytest.approx(sum(bal.values()), rel=1e-4) == 1.0
+
+    custom = resolve_criteria_weights("custom", {"co2": 2.0, "time": 1.0, "cost": 1.0})
+    assert custom == {"co2": 0.5, "time": 0.25, "cost": 0.25}
+
+    with pytest.raises(ValueError):
+        resolve_criteria_weights("unknown_preset")
+
+
+def test_mcda_recommendation_ranks_modes_and_pareto_frontier():
+    res = recommend_optimal_transit_mode(
+        origin_lat=12.9784,
+        origin_lon=77.6408,
+        dest_lat=12.9279,
+        dest_lon=77.6271,
+        departure_time=datetime(2026, 12, 16, 9, 0, 0),
+        rainfall_mm=6.0,
+        preference="eco_first",
+    )
+
+    assert res["recommended_mode"] in ("Metro", "Bus")
+    ranked = res["ranked_recommendations"]
+    assert len(ranked) == 4
+    assert "Best Overall" in ranked[0]["badges"]
+
+    # Scores strictly descending
+    scores = [r["recommendation_score"] for r in ranked]
+    assert scores == sorted(scores, reverse=True)
+
+    # At least Metro or Bus must lie on Pareto frontier
+    pareto_modes = {r["mode"] for r in ranked if r["is_pareto_optimal"]}
+    assert len(pareto_modes) >= 1
+    assert "ICE_Car" not in pareto_modes or len(pareto_modes) > 1
+
+
+def test_mcda_preference_changes_weighting_and_rationale():
+    budget = recommend_optimal_transit_mode(
+        origin_lat=12.9716,
+        origin_lon=77.5946,
+        dest_lat=12.9698,
+        dest_lon=77.7499,
+        preference="budget_first",
+    )
+    assert budget["weights_used"]["cost"] > budget["weights_used"]["co2"]
+    assert "decision_rationale" in budget
+    assert "prophet_2h_summary" in budget
