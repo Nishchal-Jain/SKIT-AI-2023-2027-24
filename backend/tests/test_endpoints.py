@@ -172,5 +172,51 @@ def test_door_to_door_emissions_endpoint():
     assert modes["Metro"]["co2_saved_vs_car_kg"] > 0
 
 
+def test_prophet_metrics_endpoint():
+    response = client.get("/api/v1/prophet-metrics")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "success"
+    assert "holdout_rmse" in data["evaluation_metrics"]
+
+
+def test_forecast_traffic_endpoint():
+    payload = {
+        "latitude": 12.9784,
+        "longitude": 77.6408,
+        "start_time": "2026-12-16T08:30:00",
+        "rainfall_mm": 3.5,
+        "steps": 8,
+        "step_minutes": 15
+    }
+    response = client.post("/api/v1/forecast-traffic", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "success"
+    assert data["corridor_area"] == "Indiranagar"
+    assert len(data["forecast_series"]) == 8
+    assert data["inference_latency_ms"] < 200.0
+    assert "optimal_departure_window" in data
+
+
+def test_recommend_optimal_mode_endpoint():
+    payload = {
+        "origin": {"lat": 12.9784, "lng": 77.6408},
+        "destination": {"lat": 12.9352, "lng": 77.6245},
+        "departure_time": "2026-12-16T09:00:00",
+        "rainfall_mm": 4.0,
+        "temperature_c": 24.0,
+        "preference": "eco_first"
+    }
+    response = client.post("/api/v1/recommend-optimal-mode", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "success"
+    assert data["recommended_mode"] in ("Metro", "Bus")
+    assert len(data["ranked_recommendations"]) == 4
+    assert "Best Overall" in data["ranked_recommendations"][0]["badges"]
+
+
+
 
 
