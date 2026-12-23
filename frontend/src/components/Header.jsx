@@ -1,46 +1,30 @@
+import { useEffect, useState } from 'react';
+import { Leaf, Moon, Sun } from 'lucide-react';
 
-import React from 'react';
-import { Leaf, Activity, MapPinned, Sparkles } from 'lucide-react';
+const startTheme = () =>
+  localStorage.getItem('theme') ||
+  (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 
 export default function Header() {
+  const [theme, setTheme] = useState(startTheme);
+  const dark = theme === 'dark';
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('theme', theme);
+  }, [theme]);
+
   return (
-    <header className="app-header">
-      <div className="header-inner">
-
-        <a href="/" className="header-brand">
-          <div className="header-logo">
-            <Leaf size={23} />
-          </div>
-
-          <div className="header-brand-text">
-            <h1>EcoRoute<span> AI</span></h1>
-            <p>SMART SUSTAINABLE MOBILITY</p>
-          </div>
-        </a>
-
-        <nav className="header-navigation">
-          <a href="#planner" className="nav-item active">
-            <MapPinned size={16} />
-            <span>Route Planner</span>
-          </a>
-
-          <a href="#comparison" className="nav-item">
-            <Activity size={16} />
-            <span>Transport Analysis</span>
-          </a>
-
-          <a href="#explainable-ai" className="nav-item">
-            <Sparkles size={16} />
-            <span>Explainable AI</span>
-          </a>
-        </nav>
-
-        <div className="header-status">
-          <span className="header-status-dot"></span>
-          <span>AI Mobility Platform</span>
-        </div>
-
-      </div>
+    <header className="header">
+      <a href="/" className="brand"><Leaf size={20} /> EcoRoute AI</a>
+      <nav>
+        <a href="#planner">Plan</a>
+        <a href="#comparison">Compare</a>
+        <button type="button" onClick={() => setTheme(dark ? 'light' : 'dark')}
+          aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}>
+          {dark ? <Sun size={20} /> : <Moon size={20} />}
+        </button>
+      </nav>
     </header>
   );
 }
