@@ -29,7 +29,11 @@ from app.models.prophet_forecaster import (
 )
 from app.models.model_tuner import get_serialized_model_metrics
 from app.models.model_benchmark import get_benchmark_results
-from app.services.recommendation_engine import recommend_optimal_transit_mode
+from app.services.recommendation_engine import (
+    evaluate_departure_window_matrix,
+    recommend_optimal_transit_mode,
+    recommend_with_constraints,
+)
 
 router = APIRouter()
 
@@ -637,6 +641,123 @@ async def recommend_optimal_mode(request: OptimalModeRequest):
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Recommendation engine error: {str(e)}")
+
+
+class ConstrainedRecommendationRequest(BaseModel):
+    origin: Coordinate
+    destination: Coordinate
+    departure_time: Optional[str] = Field(None, description="ISO departure timestamp")
+    rainfall_mm: Optional[float] = Field(None, ge=0.0, le=200.0)
+    temperature_c: Optional[float] = Field(None, ge=-10.0, le=55.0)
+    preference: Optional[str] = Field(
+        "balanced",
+        description="Optimization profile: balanced, eco_first, time_first, budget_first, or custom"
+    )
+    custom_weights: Optional[Dict[str, float]] = None
+    max_budget_inr: Optional[float] = Field(None, gt=0.0, description="Hard maximum fare/cost in INR")
+    max_duration_min: Optional[float] = Field(None, gt=0.0, description="Hard maximum travel time in minutes")
+    max_co2_kg: Optional[float] = Field(None, ge=0.0, description="Hard maximum CO2 footprint in kg")
+    exclude_modes: Optional[List[str]] = Field(None, description="Modes to exclude, e.g., ['ICE_Car']")
+
+
+@router.post("/recommend-with-constraints")
+async def recommend_mode_with_constraints(request: ConstrainedRecommendationRequest):
+    """
+    Evaluates multi-criteria transit options under hard budget, duration, and carbon
+    constraints, returning feasible choices, rejection rationales, marginal trade-offs,
+    and cross-profile sensitivity robustness (Form 2: 16-12-2026 to 02-01-2027).
+    """
+    try:
+        if request.departure_time:
+            try:
+                dep_dt = datetime.fromisoformat(request.departure_time.replace("Z", "+00:00")).replace(tzinfo=None)
+            except Exception:
+                dep_dt = datetime.now()
+        else:
+            dep_dt = datetime.now()
+
+        if request.rainfall_mm is not None and request.temperature_c is not None:
+            rain = request.rainfall_mm
+            temp = request.temperature_c
+        else:
+            weather = fetch_live_weather(request.origin.lat, request.origin.lng)
+            rain = request.rainfall_mm if request.rainfall_mm is not None else float(weather.get("rainfall_mm", 0.0))
+            temp = request.temperature_c if request.temperature_c is not None else float(weather.get("temperature_c", 26.0))
+
+        result = recommend_with_constraints(
+            origin_lat=request.origin.lat,
+            origin_lon=request.origin.lng,
+            dest_lat=request.destination.lat,
+            dest_lon=request.destination.lng,
+            departure_time=dep_dt,
+            rainfall_mm=rain,
+            temperature_c=temp,
+            preference=request.preference or "balanced",
+            custom_weights=request.custom_weights,
+            max_budget_inr=request.max_budget_inr,
+            max_duration_min=request.max_duration_min,
+            max_co2_kg=request.max_co2_kg,
+            exclude_modes=request.exclude_modes,
+        )
+        return {"status": "success", **result}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Constrained recommendation error: {str(e)}")
+
+
+class DepartureModeOptimizerRequest(BaseModel):
+    origin: Coordinate
+    destination: Coordinate
+    start_time: Optional[str] = Field(None, description="ISO window start timestamp")
+    rainfall_mm: Optional[float] = Field(None, ge=0.0, le=200.0)
+    temperature_c: Optional[float] = Field(None, ge=-10.0, le=55.0)
+    preference: Optional[str] = Field("balanced")
+    custom_weights: Optional[Dict[str, float]] = None
+    offsets_minutes: Optional[List[int]] = Field(None, description="Candidate departure offsets in minutes, e.g., [0, 30, 60, 90]")
+
+
+@router.post("/optimize-departure-and-mode")
+async def optimize_departure_and_mode(request: DepartureModeOptimizerRequest):
+    """
+    Jointly optimizes (transit_mode, departure_offset) across Prophet's 2-hour horizon
+    considering travel duration, INR cost, and weather-adjusted CO2 emissions
+    (Form 2: 16-12-2026 to 02-01-2027).
+    """
+    try:
+        if request.start_time:
+            try:
+                start_dt = datetime.fromisoformat(request.start_time.replace("Z", "+00:00")).replace(tzinfo=None)
+            except Exception:
+                start_dt = datetime.now()
+        else:
+            start_dt = datetime.now()
+
+        if request.rainfall_mm is not None and request.temperature_c is not None:
+            rain = request.rainfall_mm
+            temp = request.temperature_c
+        else:
+            weather = fetch_live_weather(request.origin.lat, request.origin.lng)
+            rain = request.rainfall_mm if request.rainfall_mm is not None else float(weather.get("rainfall_mm", 0.0))
+            temp = request.temperature_c if request.temperature_c is not None else float(weather.get("temperature_c", 26.0))
+
+        result = evaluate_departure_window_matrix(
+            origin_lat=request.origin.lat,
+            origin_lon=request.origin.lng,
+            dest_lat=request.destination.lat,
+            dest_lon=request.destination.lng,
+            start_time=start_dt,
+            rainfall_mm=rain,
+            temperature_c=temp,
+            preference=request.preference or "balanced",
+            custom_weights=request.custom_weights,
+            offsets_minutes=request.offsets_minutes,
+        )
+        return {"status": "success", **result}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Departure and mode optimization error: {str(e)}")
 
 
 
