@@ -4,13 +4,19 @@ export async function searchPlaces(query, signal) {
   const res = await fetch(`https://photon.komoot.io/api/?${params}`, { signal });
   if (!res.ok) throw new Error('Location search failed');
   const { features = [] } = await res.json();
-  return features.map(({ properties: p, geometry }, i) => ({
-    id: `${p.osm_type}-${p.osm_id}-${i}`,
-    name: p.name || p.street || 'Unnamed place',
-    detail: [...new Set([p.street, p.district, p.city])].filter(Boolean).join(', '),
-    lat: geometry.coordinates[1],
-    lng: geometry.coordinates[0],
-  }));
+  const seen = new Set();
+  return features.reduce((places, { properties: p, geometry }) => {
+    const name = p.name || p.street || 'Unnamed place';
+    const detail = [...new Set([p.street, p.district, p.city])].filter(Boolean).join(', ');
+    const lat = geometry.coordinates[1];
+    const lng = geometry.coordinates[0];
+    // Photon can return the same place through multiple OSM feature matches.
+    const identity = `${name.trim().toLocaleLowerCase()}|${detail.trim().toLocaleLowerCase()}|${lat.toFixed(5)}|${lng.toFixed(5)}`;
+    if (seen.has(identity)) return places;
+    seen.add(identity);
+    places.push({ id: `${p.osm_type || 'place'}-${p.osm_id || identity}`, name, detail, lat, lng });
+    return places;
+  }, []);
 }
 
 export async function fetchRoadRoute(a, b) {

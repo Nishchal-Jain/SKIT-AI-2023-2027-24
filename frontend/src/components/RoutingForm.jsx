@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowUpDown } from 'lucide-react';
 import { searchPlaces } from '../services/osm';
 
-function PlaceInput({ label, place, onSelect }) {
+function PlaceInput({ id, name, label, place, onSelect }) {
   const [text, setText] = useState(place?.name || '');
   const [items, setItems] = useState([]);
   const [active, setActive] = useState(0);
@@ -44,6 +44,8 @@ function PlaceInput({ label, place, onSelect }) {
     <label className="field">
       {label}
       <input
+        id={id}
+        name={name}
         value={text}
         autoComplete="off"
         placeholder={label === 'From' ? 'Majestic' : 'Indiranagar'}
@@ -92,19 +94,19 @@ export default function RoutingForm({ loading, onPlan }) {
   return (
     <form className="form" onSubmit={submit}>
       <h1>Plan a greener trip across Bengaluru</h1>
-      <PlaceInput key={`from-${swaps}`} label="From" place={from} onSelect={setFrom} />
+      <PlaceInput key={`from-${swaps}`} id="route-origin" name="origin" label="From" place={from} onSelect={setFrom} />
       <button type="button" className="swap" aria-label="Swap places"
         onClick={() => { setFrom(to); setTo(from); setSwaps(swaps + 1); }}>
         <ArrowUpDown size={16} />
       </button>
-      <PlaceInput key={`to-${swaps}`} label="To" place={to} onSelect={setTo} />
+      <PlaceInput key={`to-${swaps}`} id="route-destination" name="destination" label="To" place={to} onSelect={setTo} />
       <label className="field">
         Leave at
-        <input type="datetime-local" required value={when} onChange={(e) => setWhen(e.target.value)} />
+        <input id="departure-time" name="departure_time" type="datetime-local" required value={when} onChange={(e) => setWhen(e.target.value)} />
       </label>
       <label className="field">
         What matters most
-        <select value={preference} onChange={(e) => setPreference(e.target.value)}>
+        <select id="travel-preference" name="preference" value={preference} onChange={(e) => setPreference(e.target.value)}>
           <option value="balanced">A balance of all three</option>
           <option value="eco_first">Lowest CO₂</option>
           <option value="time_first">Shortest time</option>

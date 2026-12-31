@@ -52,3 +52,36 @@ h2 { font-size: 1.4rem; font-weight: 700; margin-bottom: 8px; }
 [data-theme='dark'] :is(.badges span, .bar, .suggestions button.active, .suggestions button:hover) { background: #2b3b34; }
 [data-theme='dark'] .modes h3 { color: #e6eee9; }
 [data-theme='dark'] .leaflet-tile { filter: invert(1) hue-rotate(180deg) brightness(0.9); }
+
+/* Sprint 5: accessible, information-rich mode comparison cards. */
+.mode-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mode-heading h3 { margin: 0; }
+.best-tag, .viability-tag { display: inline-flex; align-items: center; border-radius: 999px; padding: 3px 8px; font-size: .72rem; font-weight: 700; }
+.best-tag { color: #075b3f; background: #dff4e9; }
+.viability-tag { color: #8a3030; background: #fce8e8; }
+.modes article.not-viable { opacity: .68; border-top-color: #89938e; background: #f0f2f1; }
+.modes article.not-viable .bar i { background: #89938e; }
+.viability-reason { margin: 10px 0; padding: 9px 10px; border-left: 3px solid #b45353; border-radius: 4px; background: #fff0f0; color: #762d2d; font-size: .88rem; }
+.mode-cost-time { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 600; }
+.access-summary { margin: 12px 0; padding: 10px; border-radius: 8px; background: #edf5f0; }
+.access-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.access-summary p { margin: 4px 0 0; font-size: .9rem; line-height: 1.45; }
+.detail-label { color: #53665d; font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.journey-type { color: #0b6b50; font-size: .72rem; font-weight: 700; }
+.mode-details { display: grid; gap: 7px; margin-top: 12px; }
+.mode-details p { display: grid; grid-template-columns: 17px minmax(0, 1fr) auto; align-items: center; gap: 6px; margin: 0; font-size: .84rem; }
+.mode-details strong { text-align: right; font-variant-numeric: tabular-nums; }
+.score { margin-top: 12px; }
+.station-access { display: grid; gap: 3px; color: #53665d; font-size: .82rem !important; }
+[data-theme='dark'] .modes article.not-viable { background: #202a26; }
+[data-theme='dark'] .viability-reason { background: #392727; color: #ffd0d0; }
+[data-theme='dark'] .access-summary { background: #263a30; }
+[data-theme='dark'] .detail-label { color: #b1c4b9; }
+[data-theme='dark'] .journey-type { color: #9de0be; }
+[data-theme='dark'] .best-tag { background: #204b37; color: #b9f0d1; }
+[data-theme='dark'] .viability-tag { background: #512e2e; color: #ffd0d0; }
+[data-theme='dark'] .station-access { color: #b1c4b9; }
+@media (max-width: 480px) {
+  .mode-details p { grid-template-columns: 17px minmax(0, 1fr); }
+  .mode-details strong { grid-column: 2; text-align: left; }
+}
