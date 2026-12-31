@@ -7,8 +7,9 @@ from app.services.routing_service import (
 
 def test_gtfs_spatial_index_loads_real_data_and_is_fast():
     index = get_transit_index()
-    assert len(index.metro_stops) > 20
-    assert len(index.bus_stops) > 100
+    # Strictly parent BMRCL stations (location_type == '1'), excluding platform/entrance duplicates
+    assert len(index.metro_stops) == 83
+    assert len(index.bus_stops) > 8000
 
     # Query near MG Road Bengaluru
     res = find_nearest_transit_stops(12.9756, 77.6066)
@@ -44,3 +45,18 @@ def test_door_to_door_emissions_includes_first_and_last_mile():
     # Even with first/last mile auto legs, Metro or Bus beats ICE Car CO2 significantly
     assert by_mode["Metro"]["total_door_to_door_co2_kg"] < by_mode["ICE_Car"]["total_door_to_door_co2_kg"]
     assert by_mode["Bus"]["total_door_to_door_co2_kg"] < by_mode["ICE_Car"]["total_door_to_door_co2_kg"]
+
+
+def test_hbr_layout_to_kalyan_nagar_flags_metro_not_viable():
+    res = calculate_door_to_door_multimodal_emissions(
+        origin_lat=13.0359,
+        origin_lon=77.6323,
+        dest_lat=13.0280,
+        dest_lon=77.6400,
+    )
+    by_mode = {m["mode"]: m for m in res["door_to_door_comparison"]}
+    assert by_mode["Metro"]["is_viable"] is False
+    assert by_mode["Metro"]["trunk_distance_km"] == 0.0
+    assert "Baiyappanahalli" in by_mode["Metro"]["viability_reason"]
+    assert by_mode["Bus"]["is_viable"] is True
+

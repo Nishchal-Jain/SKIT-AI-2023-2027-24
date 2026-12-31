@@ -9,8 +9,15 @@ from app.services.emission_calculator import (
     calculate_mode_cost,
     calculate_mode_duration,
     calculate_weather_adjusted_emission_factor,
+    haversine_distance_km,
 )
-from app.services.routing_service import get_road_distance_km
+from app.services.gtfs_parser import find_nearest_transit_stops
+from app.services.routing_service import (
+    URBAN_CIRCUITY_FACTOR,
+    _compute_access_leg_metrics,
+    evaluate_transit_viability,
+    get_road_distance_km,
+)
 
 PREFERENCE_PROFILES: Dict[str, Dict[str, float]] = {
     "balanced": {"co2": 0.45, "time": 0.35, "cost": 0.20},
@@ -129,18 +136,68 @@ def recommend_optimal_transit_mode(
     immediate_congestion = prophet_2h["forecast_series"][0]["predicted_congestion_index"]
     car_speed_kmh = max(min(distance_km / max(road_travel_min / 60.0, 0.05), 80.0), 5.0)
 
+    # 3. GTFS spatial snapping for true door-to-door reachability & first/last-mile legs
+    origin_stops = find_nearest_transit_stops(origin_lat, origin_lon)
+    dest_stops = find_nearest_transit_stops(dest_lat, dest_lon)
+
     modes = ["Metro", "Bus", "EV", "ICE_Car"]
     candidates: List[Dict[str, Any]] = []
 
     for mode in modes:
-        duration_min = calculate_mode_duration(mode, distance_km, road_travel_min)
-        speed_kmh = car_speed_kmh if mode in ("ICE_Car", "EV") else MODAL_PARAMS[mode]["speed_kmh"]
-        ef_g_km = calculate_weather_adjusted_emission_factor(
-            mode=mode, speed_kmh=speed_kmh, rainfall_mm=rainfall_mm, temperature_c=temperature_c
-        )
-        co2_kg = round((distance_km * ef_g_km) / 1000.0, 3)
-        cost_inr = calculate_mode_cost(mode, distance_km)
         reliability = _weather_reliability_score(mode, rainfall_mm)
+
+        if mode in ("Metro", "Bus"):
+            stop_key = "nearest_metro_station" if mode == "Metro" else "nearest_bus_stop"
+            o_stop = origin_stops[stop_key]
+            d_stop = dest_stops[stop_key]
+            first_mile = _compute_access_leg_metrics(o_stop["access_distance_km"], "auto")
+            last_mile = _compute_access_leg_metrics(d_stop["access_distance_km"], "auto")
+            viability = evaluate_transit_viability(
+                mode=mode,
+                origin_stop=o_stop,
+                dest_stop=d_stop,
+                direct_road_km=distance_km,
+                first_mile=first_mile,
+                last_mile=last_mile,
+            )
+            same_stop = (
+                o_stop.get("stop_id") == d_stop.get("stop_id")
+                or o_stop.get("stop_name") == d_stop.get("stop_name")
+            )
+            detour_factor = 1.12 if mode == "Metro" else URBAN_CIRCUITY_FACTOR
+            trunk_km = (
+                0.0
+                if same_stop
+                else max(haversine_distance_km(o_stop["lat"], o_stop["lon"], d_stop["lat"], d_stop["lon"]) * detour_factor, 0.8)
+            )
+            ef_g_km = calculate_weather_adjusted_emission_factor(
+                mode=mode, speed_kmh=MODAL_PARAMS[mode]["speed_kmh"], rainfall_mm=rainfall_mm, temperature_c=temperature_c
+            )
+            if trunk_km > 0.0:
+                trunk_co2 = (trunk_km * ef_g_km) / 1000.0
+                trunk_min = (trunk_km / MODAL_PARAMS[mode]["speed_kmh"]) * 60.0 + MODAL_PARAMS[mode]["access_wait_min"]
+                trunk_cost = calculate_mode_cost(mode, trunk_km)
+            else:
+                trunk_co2 = 0.0
+                trunk_min = 0.0
+                trunk_cost = 0.0
+
+            duration_min = first_mile["duration_min"] + trunk_min + last_mile["duration_min"]
+            co2_kg = round(first_mile["co2_kg"] + trunk_co2 + last_mile["co2_kg"], 3)
+            cost_inr = first_mile["cost_inr"] + trunk_cost + last_mile["cost_inr"]
+        else:
+            duration_min = calculate_mode_duration(mode, distance_km, road_travel_min)
+            ef_g_km = calculate_weather_adjusted_emission_factor(
+                mode=mode, speed_kmh=car_speed_kmh, rainfall_mm=rainfall_mm, temperature_c=temperature_c
+            )
+            co2_kg = round((distance_km * ef_g_km) / 1000.0, 3)
+            cost_inr = calculate_mode_cost(mode, distance_km)
+            viability = {
+                "is_viable": True,
+                "viability_reason": None,
+                "journey_type": "direct",
+                "access_summary": "Direct door-to-door",
+            }
 
         candidates.append({
             "mode": mode,
@@ -150,24 +207,28 @@ def recommend_optimal_transit_mode(
             "emission_factor_g_km": ef_g_km,
             "weather_reliability_score": reliability,
             "badges": [],
+            **viability,
         })
 
-    # Normalize criteria using min-max utility (higher = better)
-    min_co2 = min(c["co2_emissions_kg"] for c in candidates)
-    max_co2 = max(c["co2_emissions_kg"] for c in candidates)
-    min_time = min(c["duration_min"] for c in candidates)
-    max_time = max(c["duration_min"] for c in candidates)
-    min_cost = min(c["estimated_cost_inr"] for c in candidates)
-    max_cost = max(c["estimated_cost_inr"] for c in candidates)
+    # Normalize criteria over viable modes so impractical detours never distort scoring
+    viable_pool = [c for c in candidates if c["is_viable"]] or candidates
+    min_co2 = min(c["co2_emissions_kg"] for c in viable_pool)
+    max_co2 = max(c["co2_emissions_kg"] for c in viable_pool)
+    min_time = min(c["duration_min"] for c in viable_pool)
+    max_time = max(c["duration_min"] for c in viable_pool)
+    min_cost = min(c["estimated_cost_inr"] for c in viable_pool)
+    max_cost = max(c["estimated_cost_inr"] for c in viable_pool)
 
     ice_car_ref = next(c for c in candidates if c["mode"] == "ICE_Car")
 
     for c in candidates:
-        s_co2 = 100.0 if max_co2 == min_co2 else ((max_co2 - c["co2_emissions_kg"]) / (max_co2 - min_co2)) * 100.0
-        s_time = 100.0 if max_time == min_time else ((max_time - c["duration_min"]) / (max_time - min_time)) * 100.0
-        s_cost = 100.0 if max_cost == min_cost else ((max_cost - c["estimated_cost_inr"]) / (max_cost - min_cost)) * 100.0
+        s_co2 = 100.0 if max_co2 == min_co2 else max(0.0, min(100.0, ((max_co2 - c["co2_emissions_kg"]) / (max_co2 - min_co2)) * 100.0))
+        s_time = 100.0 if max_time == min_time else max(0.0, min(100.0, ((max_time - c["duration_min"]) / (max_time - min_time)) * 100.0))
+        s_cost = 100.0 if max_cost == min_cost else max(0.0, min(100.0, ((max_cost - c["estimated_cost_inr"]) / (max_cost - min_cost)) * 100.0))
 
         utility = (weights["co2"] * s_co2) + (weights["time"] * s_time) + (weights["cost"] * s_cost)
+        if not c["is_viable"]:
+            utility = min(utility * 0.2, 15.0)
         c["recommendation_score"] = round(utility, 1)
         c["criteria_breakdown"] = {
             "carbon_utility": round(s_co2, 1),
@@ -182,15 +243,22 @@ def recommend_optimal_transit_mode(
             "ecological_offset": calculate_carbon_offset_impact(saved_co2),
         }
 
-    _mark_pareto_frontier(candidates)
+    _mark_pareto_frontier(viable_pool)
+    for c in candidates:
+        if not c["is_viable"]:
+            c["is_pareto_optimal"] = False
 
-    lowest_co2_mode = min(candidates, key=lambda x: x["co2_emissions_kg"])["mode"]
-    fastest_mode = min(candidates, key=lambda x: x["duration_min"])["mode"]
-    cheapest_mode = min(candidates, key=lambda x: x["estimated_cost_inr"])["mode"]
+    lowest_co2_mode = min(viable_pool, key=lambda x: x["co2_emissions_kg"])["mode"]
+    fastest_mode = min(viable_pool, key=lambda x: x["duration_min"])["mode"]
+    cheapest_mode = min(viable_pool, key=lambda x: x["estimated_cost_inr"])["mode"]
 
-    candidates.sort(key=lambda x: x["recommendation_score"], reverse=True)
+    # Always sort viable options above non-viable options
+    candidates.sort(key=lambda x: (x["is_viable"], x["recommendation_score"]), reverse=True)
     candidates[0]["badges"].append("Best Overall")
     for c in candidates:
+        if not c["is_viable"]:
+            c["badges"].append("Not practical")
+            continue
         if c["mode"] == lowest_co2_mode:
             c["badges"].append("Lowest Carbon")
         if c["mode"] == fastest_mode:
@@ -204,13 +272,20 @@ def recommend_optimal_transit_mode(
 
     rationale = (
         f"Recommended {winner['mode']} (score {winner['recommendation_score']}/100 under '{preference}' weights): "
-        f"{winner['duration_min']} min, {winner['co2_emissions_kg']} kg CO2, ₹{winner['estimated_cost_inr']}."
+        f"{winner['duration_min']} min, {winner['co2_emissions_kg']} kg CO₂, ₹{winner['estimated_cost_inr']:.2f}."
     )
     if winner["mode"] != "ICE_Car":
         rationale += (
-            f" Saves {winner['savings_vs_ice_car']['co2_saved_kg']} kg CO2 and "
-            f"₹{winner['savings_vs_ice_car']['cost_saved_inr']} compared to a private ICE car."
+            f" Saves {winner['savings_vs_ice_car']['co2_saved_kg']} kg CO₂ and "
+            f"₹{winner['savings_vs_ice_car']['cost_saved_inr']:.2f} compared to a private ICE car."
         )
+    skipped_notes = [
+        f"{c['mode']} skipped ({c['viability_reason']})"
+        for c in candidates
+        if not c["is_viable"] and c.get("viability_reason")
+    ]
+    if skipped_notes:
+        rationale += " " + " ".join(skipped_notes)
 
     departure_advice = (
         f"Delaying road departure by {best_win['offset_minutes']} min lowers predicted {prophet_2h['corridor_area']} "
@@ -255,6 +330,8 @@ def apply_trip_constraints(
     for mode_item in candidates:
         reasons: List[str] = []
         mode_name = mode_item["mode"]
+        if not mode_item.get("is_viable", True):
+            reasons.append(mode_item.get("viability_reason") or f"{mode_name} is not practical for this trip.")
         if mode_name in excluded_set:
             reasons.append("Excluded by commuter preference.")
         if max_budget_inr is not None and mode_item["estimated_cost_inr"] > max_budget_inr:
@@ -315,19 +392,20 @@ def analyze_weight_sensitivity(
     (balanced, eco_first, time_first, budget_first) to determine whether the top mode
     is robust or sensitive to commuter weighting changes.
     """
-    min_co2 = min(c["co2_emissions_kg"] for c in candidates)
-    max_co2 = max(c["co2_emissions_kg"] for c in candidates)
-    min_time = min(c["duration_min"] for c in candidates)
-    max_time = max(c["duration_min"] for c in candidates)
-    min_cost = min(c["estimated_cost_inr"] for c in candidates)
-    max_cost = max(c["estimated_cost_inr"] for c in candidates)
+    viable_candidates = [c for c in candidates if c.get("is_viable", True)] or candidates
+    min_co2 = min(c["co2_emissions_kg"] for c in viable_candidates)
+    max_co2 = max(c["co2_emissions_kg"] for c in viable_candidates)
+    min_time = min(c["duration_min"] for c in viable_candidates)
+    max_time = max(c["duration_min"] for c in viable_candidates)
+    min_cost = min(c["estimated_cost_inr"] for c in viable_candidates)
+    max_cost = max(c["estimated_cost_inr"] for c in viable_candidates)
 
     winners_by_profile: Dict[str, Dict[str, Any]] = {}
     win_counts: Dict[str, int] = {}
 
     for prof_name, w in PREFERENCE_PROFILES.items():
         scored: List[Dict[str, Any]] = []
-        for c in candidates:
+        for c in viable_candidates:
             s_co2 = 100.0 if max_co2 == min_co2 else ((max_co2 - c["co2_emissions_kg"]) / (max_co2 - min_co2)) * 100.0
             s_time = 100.0 if max_time == min_time else ((max_time - c["duration_min"]) / (max_time - min_time)) * 100.0
             s_cost = 100.0 if max_cost == min_cost else ((max_cost - c["estimated_cost_inr"]) / (max_cost - min_cost)) * 100.0

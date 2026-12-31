@@ -39,8 +39,8 @@ def _load_metro_stops(gtfs_dir: Path) -> List[Dict[str, Any]]:
     with open(stops_file, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            # Prefer parent station nodes (location_type == '1') to avoid duplicate platforms/entrances
-            if row.get("location_type", "").strip() not in ("1", ""):
+            # Strictly index parent station nodes (location_type == '1') to exclude platforms/entrances
+            if row.get("location_type", "").strip() != "1":
                 continue
             stop_id = (row.get("stop_id") or "").strip()
             if not stop_id or stop_id in seen_ids:
