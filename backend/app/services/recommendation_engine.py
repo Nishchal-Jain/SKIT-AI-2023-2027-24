@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from app.models.prophet_forecaster import forecast_traffic_2h
@@ -233,4 +233,281 @@ def recommend_optimal_transit_mode(
             "optimal_departure_window": best_win,
         },
         "ranked_recommendations": candidates,
+    }
+
+
+def apply_trip_constraints(
+    candidates: List[Dict[str, Any]],
+    max_budget_inr: Optional[float] = None,
+    max_duration_min: Optional[float] = None,
+    max_co2_kg: Optional[float] = None,
+    exclude_modes: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Filters candidate transit modes against hard user constraints
+    (budget cap, travel time ceiling, carbon ceiling, excluded modes),
+    returning both feasible options and human-readable rejection reasons.
+    """
+    excluded_set = {m.strip() for m in (exclude_modes or [])}
+    feasible: List[Dict[str, Any]] = []
+    rejected: List[Dict[str, Any]] = []
+
+    for mode_item in candidates:
+        reasons: List[str] = []
+        mode_name = mode_item["mode"]
+        if mode_name in excluded_set:
+            reasons.append("Excluded by commuter preference.")
+        if max_budget_inr is not None and mode_item["estimated_cost_inr"] > max_budget_inr:
+            reasons.append(
+                f"Cost ₹{mode_item['estimated_cost_inr']} exceeds max budget ₹{max_budget_inr}."
+            )
+        if max_duration_min is not None and mode_item["duration_min"] > max_duration_min:
+            reasons.append(
+                f"Duration {mode_item['duration_min']} min exceeds max limit {max_duration_min} min."
+            )
+        if max_co2_kg is not None and mode_item["co2_emissions_kg"] > max_co2_kg:
+            reasons.append(
+                f"CO2 {mode_item['co2_emissions_kg']} kg exceeds carbon cap {max_co2_kg} kg."
+            )
+
+        if reasons:
+            rejected.append({"mode": mode_name, "reasons": reasons})
+        else:
+            feasible.append(mode_item)
+
+    return {"feasible": feasible, "rejected": rejected}
+
+
+def compute_tradeoff_matrix(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Computes marginal trade-offs for each mode relative to the ICE private car baseline:
+    - Cost delta per kg of CO2 avoided (INR/kg CO2; negative means you save money AND carbon)
+    - Time delta per kg of CO2 avoided (min/kg CO2; negative means faster AND cleaner)
+    """
+    baseline = next((c for c in candidates if c["mode"] == "ICE_Car"), candidates[-1])
+    matrix: List[Dict[str, Any]] = []
+    for item in candidates:
+        co2_saved = round(baseline["co2_emissions_kg"] - item["co2_emissions_kg"], 3)
+        cost_delta = round(item["estimated_cost_inr"] - baseline["estimated_cost_inr"], 2)
+        time_delta = round(item["duration_min"] - baseline["duration_min"], 1)
+
+        cost_per_kg = round(cost_delta / co2_saved, 2) if co2_saved > 0.001 else None
+        time_per_kg = round(time_delta / co2_saved, 2) if co2_saved > 0.001 else None
+
+        matrix.append({
+            "mode": item["mode"],
+            "baseline_mode": baseline["mode"],
+            "co2_saved_kg": co2_saved,
+            "cost_delta_inr": cost_delta,
+            "time_delta_min": time_delta,
+            "inr_per_kg_co2_saved": cost_per_kg,
+            "min_per_kg_co2_saved": time_per_kg,
+            "is_win_win_cost_and_carbon": bool(co2_saved > 0 and cost_delta <= 0),
+        })
+    return matrix
+
+
+def analyze_weight_sensitivity(
+    candidates: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Evaluates recommendation stability across all four standard preference profiles
+    (balanced, eco_first, time_first, budget_first) to determine whether the top mode
+    is robust or sensitive to commuter weighting changes.
+    """
+    min_co2 = min(c["co2_emissions_kg"] for c in candidates)
+    max_co2 = max(c["co2_emissions_kg"] for c in candidates)
+    min_time = min(c["duration_min"] for c in candidates)
+    max_time = max(c["duration_min"] for c in candidates)
+    min_cost = min(c["estimated_cost_inr"] for c in candidates)
+    max_cost = max(c["estimated_cost_inr"] for c in candidates)
+
+    winners_by_profile: Dict[str, Dict[str, Any]] = {}
+    win_counts: Dict[str, int] = {}
+
+    for prof_name, w in PREFERENCE_PROFILES.items():
+        scored: List[Dict[str, Any]] = []
+        for c in candidates:
+            s_co2 = 100.0 if max_co2 == min_co2 else ((max_co2 - c["co2_emissions_kg"]) / (max_co2 - min_co2)) * 100.0
+            s_time = 100.0 if max_time == min_time else ((max_time - c["duration_min"]) / (max_time - min_time)) * 100.0
+            s_cost = 100.0 if max_cost == min_cost else ((max_cost - c["estimated_cost_inr"]) / (max_cost - min_cost)) * 100.0
+            utility = round((w["co2"] * s_co2) + (w["time"] * s_time) + (w["cost"] * s_cost), 1)
+            scored.append({"mode": c["mode"], "score": utility})
+        scored.sort(key=lambda x: x["score"], reverse=True)
+        top_mode = scored[0]["mode"]
+        winners_by_profile[prof_name] = {
+            "winner": top_mode,
+            "score": scored[0]["score"],
+            "runner_up": scored[1]["mode"] if len(scored) > 1 else None,
+            "margin_over_runner_up": round(scored[0]["score"] - scored[1]["score"], 1) if len(scored) > 1 else 0.0,
+        }
+        win_counts[top_mode] = win_counts.get(top_mode, 0) + 1
+
+    most_robust_mode = max(win_counts.items(), key=lambda kv: kv[1])[0]
+    wins = win_counts[most_robust_mode]
+    total_profiles = len(PREFERENCE_PROFILES)
+    robustness_pct = round((wins / total_profiles) * 100.0, 1)
+
+    return {
+        "most_robust_mode": most_robust_mode,
+        "profiles_won": wins,
+        "total_profiles": total_profiles,
+        "robustness_percentage": robustness_pct,
+        "is_unanimous": wins == total_profiles,
+        "winners_by_profile": winners_by_profile,
+    }
+
+
+def recommend_with_constraints(
+    origin_lat: float,
+    origin_lon: float,
+    dest_lat: float,
+    dest_lon: float,
+    departure_time: Optional[datetime] = None,
+    rainfall_mm: float = 0.0,
+    temperature_c: float = 26.0,
+    preference: str = "balanced",
+    custom_weights: Optional[Dict[str, float]] = None,
+    max_budget_inr: Optional[float] = None,
+    max_duration_min: Optional[float] = None,
+    max_co2_kg: Optional[float] = None,
+    exclude_modes: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Runs full MCDA evaluation with hard constraint filtering, marginal trade-off matrix,
+    and cross-profile sensitivity robustness analysis.
+    """
+    base = recommend_optimal_transit_mode(
+        origin_lat=origin_lat,
+        origin_lon=origin_lon,
+        dest_lat=dest_lat,
+        dest_lon=dest_lon,
+        departure_time=departure_time,
+        rainfall_mm=rainfall_mm,
+        temperature_c=temperature_c,
+        preference=preference,
+        custom_weights=custom_weights,
+    )
+    candidates = base["ranked_recommendations"]
+    constraint_result = apply_trip_constraints(
+        candidates=candidates,
+        max_budget_inr=max_budget_inr,
+        max_duration_min=max_duration_min,
+        max_co2_kg=max_co2_kg,
+        exclude_modes=exclude_modes,
+    )
+    feasible = constraint_result["feasible"]
+    tradeoffs = compute_tradeoff_matrix(candidates)
+    sensitivity = analyze_weight_sensitivity(candidates)
+
+    constraints_satisfied = len(feasible) > 0
+    selected_mode = feasible[0]["mode"] if constraints_satisfied else None
+
+    return {
+        "distance_km": base["distance_km"],
+        "preference": base["preference"],
+        "weights_used": base["weights_used"],
+        "constraints_applied": {
+            "max_budget_inr": max_budget_inr,
+            "max_duration_min": max_duration_min,
+            "max_co2_kg": max_co2_kg,
+            "exclude_modes": exclude_modes or [],
+        },
+        "constraints_satisfied": constraints_satisfied,
+        "recommended_feasible_mode": selected_mode,
+        "feasible_recommendations": feasible,
+        "rejected_modes": constraint_result["rejected"],
+        "tradeoff_matrix": tradeoffs,
+        "sensitivity_analysis": sensitivity,
+        "prophet_2h_summary": base["prophet_2h_summary"],
+    }
+
+
+def evaluate_departure_window_matrix(
+    origin_lat: float,
+    origin_lon: float,
+    dest_lat: float,
+    dest_lon: float,
+    start_time: Optional[datetime] = None,
+    rainfall_mm: float = 0.0,
+    temperature_c: float = 26.0,
+    preference: str = "balanced",
+    custom_weights: Optional[Dict[str, float]] = None,
+    offsets_minutes: Optional[List[int]] = None,
+) -> Dict[str, Any]:
+    """
+    Jointly optimizes (transit_mode, departure_offset) across Prophet's 2-hour horizon
+    using time, cost, and ARAI CO2 criteria so commuters know both HOW and WHEN to depart.
+    """
+    weights = resolve_criteria_weights(preference=preference, custom_weights=custom_weights)
+    base_dt = start_time or datetime.now()
+    offsets = offsets_minutes or [0, 30, 60, 90]
+
+    road_info = get_road_distance_km(origin_lat, origin_lon, dest_lat, dest_lon, use_external_osrm=False)
+    distance_km = road_info["road_distance_km"]
+    prophet_2h = forecast_traffic_2h(
+        lat=origin_lat, lon=origin_lon, start_time=base_dt, rainfall_mm=rainfall_mm, steps=8, step_minutes=15
+    )
+
+    # Index Prophet series by offset minutes
+    series_by_offset = {p["step_minutes"]: p for p in prophet_2h["forecast_series"]}
+
+    combos: List[Dict[str, Any]] = []
+    for offset in offsets:
+        slot_dt = base_dt + timedelta(minutes=offset)
+        slot_key = min(series_by_offset.keys(), key=lambda k: abs(k - offset))
+        slot_forecast = series_by_offset[slot_key]
+
+        road_speed_kmh = slot_forecast["predicted_speed_kmh"]
+        road_duration_min = max(round((distance_km / max(road_speed_kmh, 5.0)) * 60.0, 1), 4.0)
+
+        for mode in ("Metro", "Bus", "EV", "ICE_Car"):
+            dur = calculate_mode_duration(mode, distance_km, road_duration_min)
+            spd = road_speed_kmh if mode in ("ICE_Car", "EV") else MODAL_PARAMS[mode]["speed_kmh"]
+            ef = calculate_weather_adjusted_emission_factor(
+                mode=mode, speed_kmh=spd, rainfall_mm=rainfall_mm, temperature_c=temperature_c
+            )
+            co2_kg = round((distance_km * ef) / 1000.0, 3)
+            cost_inr = calculate_mode_cost(mode, distance_km)
+
+            combos.append({
+                "mode": mode,
+                "offset_minutes": offset,
+                "departure_timestamp": slot_dt.isoformat(),
+                "predicted_congestion_index": slot_forecast["predicted_congestion_index"],
+                "duration_min": round(dur, 1),
+                "co2_emissions_kg": co2_kg,
+                "estimated_cost_inr": round(cost_inr, 2),
+                "weather_reliability_score": _weather_reliability_score(mode, rainfall_mm),
+            })
+
+    min_co2 = min(c["co2_emissions_kg"] for c in combos)
+    max_co2 = max(c["co2_emissions_kg"] for c in combos)
+    min_time = min(c["duration_min"] for c in combos)
+    max_time = max(c["duration_min"] for c in combos)
+    min_cost = min(c["estimated_cost_inr"] for c in combos)
+    max_cost = max(c["estimated_cost_inr"] for c in combos)
+
+    for c in combos:
+        s_co2 = 100.0 if max_co2 == min_co2 else ((max_co2 - c["co2_emissions_kg"]) / (max_co2 - min_co2)) * 100.0
+        s_time = 100.0 if max_time == min_time else ((max_time - c["duration_min"]) / (max_time - min_time)) * 100.0
+        s_cost = 100.0 if max_cost == min_cost else ((max_cost - c["estimated_cost_inr"]) / (max_cost - min_cost)) * 100.0
+        c["joint_score"] = round(
+            (weights["co2"] * s_co2) + (weights["time"] * s_time) + (weights["cost"] * s_cost), 1
+        )
+
+    combos.sort(key=lambda x: x["joint_score"], reverse=True)
+    best = combos[0]
+    best_road = next((c for c in combos if c["mode"] in ("ICE_Car", "EV")), best)
+
+    return {
+        "distance_km": distance_km,
+        "corridor_area": prophet_2h["corridor_area"],
+        "preference": preference,
+        "weights_used": weights,
+        "optimal_plan": best,
+        "best_road_departure_slot": best_road,
+        "evaluated_combinations_count": len(combos),
+        "top_plans": combos[:6],
+        "full_matrix": combos,
     }
