@@ -92,7 +92,9 @@ def test_tradeoff_matrix_and_weight_sensitivity():
     )
     matrix = {m["mode"]: m for m in res["tradeoff_matrix"]}
     assert len(matrix) == 4
-    assert matrix["Metro"]["is_win_win_cost_and_carbon"] is True
+    # For MG Road -> Koramangala, Bus is genuinely cheaper & lower CO2 (Metro+Auto costs more than car)
+    assert matrix["Bus"]["is_win_win_cost_and_carbon"] is True
+    assert matrix["Bus"]["co2_saved_kg"] > 0
     assert matrix["Metro"]["co2_saved_kg"] > 0
 
     sens = res["sensitivity_analysis"]
@@ -117,4 +119,39 @@ def test_departure_window_matrix_joint_optimizer():
     assert scores == sorted(scores, reverse=True)
     assert res["optimal_plan"]["mode"] in ("Metro", "Bus", "EV", "ICE_Car")
     assert res["best_road_departure_slot"]["mode"] in ("EV", "ICE_Car")
+
+
+def test_hbr_layout_to_kalyan_nagar_excludes_metro_from_winning():
+    # Both ends snap to Baiyappanahalli Metro (~4.35-5.47 km away) for a ~1.5 km trip
+    for pref in ("balanced", "eco_first", "time_first", "budget_first"):
+        res = recommend_optimal_transit_mode(
+            origin_lat=13.0359,
+            origin_lon=77.6323,
+            dest_lat=13.0280,
+            dest_lon=77.6400,
+            departure_time=datetime(2026, 12, 31, 17, 15, 0),
+            preference=pref,
+        )
+        assert res["recommended_mode"] != "Metro"
+        metro = next(m for m in res["ranked_recommendations"] if m["mode"] == "Metro")
+        assert metro["is_viable"] is False
+        assert "Not practical" in metro["badges"]
+        assert metro["journey_type"] == "not_practical"
+
+
+def test_majestic_to_indiranagar_keeps_metro_viable_and_top_ranked():
+    res = recommend_optimal_transit_mode(
+        origin_lat=12.9757,
+        origin_lon=77.5728,
+        dest_lat=12.9784,
+        dest_lon=77.6408,
+        departure_time=datetime(2026, 12, 31, 17, 15, 0),
+        preference="balanced",
+    )
+    assert res["recommended_mode"] == "Metro"
+    metro = next(m for m in res["ranked_recommendations"] if m["mode"] == "Metro")
+    assert metro["is_viable"] is True
+    assert "Best Overall" in metro["badges"]
+    assert "Metro" in metro["access_summary"]
+
 
