@@ -414,6 +414,8 @@ def generate_shap_explanation(model, feature_matrix):
 * **`POST /api/v1/door-to-door-emissions`**: Calculates end-to-end first-mile + trunk + last-mile ARAI emissions using GTFS coordinates.
 * **`GET /api/v1/prophet-metrics`** & **`POST /api/v1/forecast-traffic`**: Returns Facebook Prophet 2-hour traffic congestion forecasts (`g(t) + s(t) + h(t) + w(t)`), arterial speed projections, and optimal departure window.
 * **`POST /api/v1/recommend-optimal-mode`**: Multi-Criteria Decision Analysis (MCDA) optimizer balancing travel time, INR cost, and CO2 emissions across user preference presets (`balanced`, `eco_first`, `time_first`, `budget_first`, `custom`) with Pareto frontier flags.
+* **`POST /api/v1/recommend-with-constraints`**: Evaluates hard budget, duration, and carbon constraints with rejection rationales, marginal ₹/kg CO2 trade-off matrix, and cross-profile sensitivity robustness.
+* **`POST /api/v1/optimize-departure-and-mode`**: Jointly optimizes `(transit_mode, departure_offset)` across Prophet's 2-hour forecast horizon.
 
 ---
 

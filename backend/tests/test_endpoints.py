@@ -217,6 +217,47 @@ def test_recommend_optimal_mode_endpoint():
     assert "Best Overall" in data["ranked_recommendations"][0]["badges"]
 
 
+def test_recommend_with_constraints_endpoint():
+    payload = {
+        "origin": {"lat": 12.9784, "lng": 77.6408},
+        "destination": {"lat": 12.9352, "lng": 77.6245},
+        "departure_time": "2026-12-31T09:00:00",
+        "rainfall_mm": 2.0,
+        "temperature_c": 26.0,
+        "preference": "balanced",
+        "max_budget_inr": 45.0,
+        "max_co2_kg": 0.4,
+        "exclude_modes": ["ICE_Car"]
+    }
+    response = client.post("/api/v1/recommend-with-constraints", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "success"
+    assert data["constraints_satisfied"] is True
+    assert data["recommended_feasible_mode"] in ("Metro", "Bus")
+    assert "tradeoff_matrix" in data
+    assert "sensitivity_analysis" in data
+
+
+def test_optimize_departure_and_mode_endpoint():
+    payload = {
+        "origin": {"lat": 12.9784, "lng": 77.6408},
+        "destination": {"lat": 12.9698, "lng": 77.7499},
+        "start_time": "2026-12-31T17:30:00",
+        "rainfall_mm": 1.0,
+        "temperature_c": 27.0,
+        "preference": "balanced"
+    }
+    response = client.post("/api/v1/optimize-departure-and-mode", json=payload)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "success"
+    assert data["evaluated_combinations_count"] == 16
+    assert "optimal_plan" in data
+    assert "best_road_departure_slot" in data
+
+
+
 
 
 

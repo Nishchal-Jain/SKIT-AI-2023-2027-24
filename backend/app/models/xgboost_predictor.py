@@ -2,6 +2,7 @@ import xgboost as xgb
 import pandas as pd
 import os
 import pickle
+from functools import lru_cache
 from pathlib import Path
 from app.core.config import settings
 
@@ -11,6 +12,13 @@ if not os.path.exists(MODEL_PATH):
     fallback_path = Path(__file__).resolve().parent.parent.parent / "data" / "processed" / "xgb_baseline.pkl"
     if fallback_path.exists():
         MODEL_PATH = str(fallback_path)
+
+
+@lru_cache(maxsize=1)
+def _load_cached_xgb_model(path: str):
+    """Caches the deserialized XGBoost model in memory to avoid per-request disk I/O."""
+    with open(path, "rb") as f:
+        return pickle.load(f)
 
 def train_baseline_xgboost(csv_path: str):
     """
@@ -43,13 +51,11 @@ def train_baseline_xgboost(csv_path: str):
     print(f"Model successfully saved to {MODEL_PATH}")
 
 def predict_travel_time(features_dict: dict) -> float:
-    """Loads the model and predicts travel time for standard 5km road segment."""
+    """Loads the cached model and predicts travel time for standard 5km road segment."""
     if not os.path.exists(MODEL_PATH):
         return 25.0  # Fallback default value if model not trained yet
-        
-    with open(MODEL_PATH, "rb") as f:
-        model = pickle.load(f)
-        
+
+    model = _load_cached_xgb_model(MODEL_PATH)
     df = pd.DataFrame([features_dict])
     return float(model.predict(df)[0])
 
